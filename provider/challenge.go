@@ -44,7 +44,7 @@ type entry struct {
 // process memory, so a restart drops them and a deployment runs one replica.
 //
 // What the store holds is a function of the requests received, never of who
-// exists or of what BREG or Registry Messaging answered. Every admitted request
+// exists or of what BREG or Registry Notifications answered. Every admitted request
 // stores one challenge, a discarded one when nothing is sent, and no answer
 // deletes an entry. The one allowed exception is the value of a pending code:
 // a refused resend restores the code it replaced, matched by salt, and never

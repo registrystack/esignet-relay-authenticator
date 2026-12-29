@@ -13,14 +13,14 @@ import (
 
 // Config stores file references, never private key or HMAC secret contents.
 type Config struct {
-	SubjectIDType  string            `yaml:"subject_id_type"`
-	PSUTSecretFile string            `yaml:"psut_secret_file"`
-	BREG           BREGConfig        `yaml:"breg"`
-	TokenClient    TokenClientConfig `yaml:"token_client"`
-	ClaimMap       map[string]string `yaml:"claim_map"`
-	HTTP           HTTPConfig        `yaml:"http"`
-	Demo           DemoConfig        `yaml:"demo"`
-	Messaging      *MessagingConfig  `yaml:"messaging"`
+	SubjectIDType  string               `yaml:"subject_id_type"`
+	PSUTSecretFile string               `yaml:"psut_secret_file"`
+	BREG           BREGConfig           `yaml:"breg"`
+	TokenClient    TokenClientConfig    `yaml:"token_client"`
+	ClaimMap       map[string]string    `yaml:"claim_map"`
+	HTTP           HTTPConfig           `yaml:"http"`
+	Demo           DemoConfig           `yaml:"demo"`
+	Notifications  *NotificationsConfig `yaml:"notifications"`
 }
 type BREGConfig struct {
 	BaseURL            string   `yaml:"base_url"`
@@ -60,24 +60,24 @@ type MailpitConfig struct {
 	Recipient   string `yaml:"recipient"`
 }
 
-// MessagingConfig selects Registry Messaging as the production OTP path. The
+// NotificationsConfig selects Registry Notifications as the production OTP path. The
 // presence of the block enables it. The token client identity and private key
 // are the ones configured under token_client.
-type MessagingConfig struct {
-	BaseURL               string                            `yaml:"base_url"`
-	TokenResource         string                            `yaml:"token_resource"`
-	TokenScopes           []string                          `yaml:"token_scopes"`
-	CodeTTLSeconds        int                               `yaml:"code_ttl_seconds"`
-	ResendCooldownSeconds int                               `yaml:"resend_cooldown_seconds"`
-	MaxSendsPerHour       int                               `yaml:"max_sends_per_hour"`
-	MaxTrackedPeople      int                               `yaml:"max_tracked_people"`
-	MaxPendingCodes       int                               `yaml:"max_pending_codes"`
-	ContactFields         map[string]string                 `yaml:"contact_fields"`
-	Channels              map[string]MessagingChannelConfig `yaml:"channels"`
+type NotificationsConfig struct {
+	BaseURL               string                                `yaml:"base_url"`
+	TokenResource         string                                `yaml:"token_resource"`
+	TokenScopes           []string                              `yaml:"token_scopes"`
+	CodeTTLSeconds        int                                   `yaml:"code_ttl_seconds"`
+	ResendCooldownSeconds int                                   `yaml:"resend_cooldown_seconds"`
+	MaxSendsPerHour       int                                   `yaml:"max_sends_per_hour"`
+	MaxTrackedPeople      int                                   `yaml:"max_tracked_people"`
+	MaxPendingCodes       int                                   `yaml:"max_pending_codes"`
+	ContactFields         map[string]string                     `yaml:"contact_fields"`
+	Channels              map[string]NotificationsChannelConfig `yaml:"channels"`
 }
 
-// MessagingChannelConfig names the reviewed Messaging template for one channel.
-type MessagingChannelConfig struct {
+// NotificationsChannelConfig names the reviewed Notifications template for one channel.
+type NotificationsChannelConfig struct {
 	SenderProfile   string `yaml:"sender_profile"`
 	TemplateID      string `yaml:"template_id"`
 	TemplateVersion string `yaml:"template_version"`
@@ -99,6 +99,9 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if hasTopLevelKey(&document, "mint") {
 		return Config{}, errors.New("configuration invalid: mint is retired; use token_client")
+	}
+	if hasTopLevelKey(&document, "messaging") {
+		return Config{}, errors.New("configuration invalid: messaging is retired; use notifications")
 	}
 	d := yaml.NewDecoder(bytes.NewReader(b))
 	d.KnownFields(true)
@@ -137,7 +140,7 @@ func (c *Config) defaults() {
 	if c.HTTP.MaxResponseBytes == 0 {
 		c.HTTP.MaxResponseBytes = 1 << 20
 	}
-	if m := c.Messaging; m != nil {
+	if m := c.Notifications; m != nil {
 		if m.CodeTTLSeconds == 0 {
 			m.CodeTTLSeconds = 300
 		}
@@ -186,14 +189,14 @@ func (c Config) validate() error {
 		check(validMailAddress(c.Demo.Mailpit.Sender), "demo.mailpit.sender")
 		check(validMailAddress(c.Demo.Mailpit.Recipient), "demo.mailpit.recipient")
 	}
-	if m := c.Messaging; m != nil {
+	if m := c.Notifications; m != nil {
 		check(!c.Demo.StaticOTPEnabled && !c.Demo.Mailpit.Enabled, "demo.challenge_mode")
 		m.validate(check, c.BREG.ProvisionedFields, c.HTTP.AllowInsecureHTTP)
 		// The cooldown starts when a request is admitted. The BREG lookup then takes
 		// up to one HTTP timeout and the send up to two (token, then message), so the
 		// cooldown must be at least three timeouts for two sends for one person and
 		// binding never to overlap.
-		check(m.ResendCooldownSeconds >= 3*c.HTTP.TimeoutSeconds, "messaging.resend_cooldown_seconds (at least three times http.timeout_seconds)")
+		check(m.ResendCooldownSeconds >= 3*c.HTTP.TimeoutSeconds, "notifications.resend_cooldown_seconds (at least three times http.timeout_seconds)")
 	}
 	check(len(c.BREG.ProvisionedFields) > 0, "breg.provisioned_fields")
 	for _, s := range c.BREG.ProvisionedFields {
@@ -222,24 +225,24 @@ func (c Config) validate() error {
 	return nil
 }
 
-func (m *MessagingConfig) validate(check func(bool, string), provisioned []string, insecure bool) {
-	check(validEndpoint(m.BaseURL, insecure), "messaging.base_url")
-	check(validResource(m.TokenResource), "messaging.token_resource")
-	check(validScopes(m.TokenScopes), "messaging.token_scopes")
-	check(m.CodeTTLSeconds >= 60 && m.CodeTTLSeconds <= 900, "messaging.code_ttl_seconds")
-	check(m.ResendCooldownSeconds >= 1 && m.ResendCooldownSeconds <= 3600, "messaging.resend_cooldown_seconds")
-	check(m.MaxSendsPerHour >= 1 && m.MaxSendsPerHour <= 60, "messaging.max_sends_per_hour")
-	check(m.MaxTrackedPeople >= 1 && m.MaxTrackedPeople <= 1_000_000, "messaging.max_tracked_people")
-	check(m.MaxPendingCodes >= 1 && m.MaxPendingCodes <= 1_000_000, "messaging.max_pending_codes")
+func (m *NotificationsConfig) validate(check func(bool, string), provisioned []string, insecure bool) {
+	check(validEndpoint(m.BaseURL, insecure), "notifications.base_url")
+	check(validResource(m.TokenResource), "notifications.token_resource")
+	check(validScopes(m.TokenScopes), "notifications.token_scopes")
+	check(m.CodeTTLSeconds >= 60 && m.CodeTTLSeconds <= 900, "notifications.code_ttl_seconds")
+	check(m.ResendCooldownSeconds >= 1 && m.ResendCooldownSeconds <= 3600, "notifications.resend_cooldown_seconds")
+	check(m.MaxSendsPerHour >= 1 && m.MaxSendsPerHour <= 60, "notifications.max_sends_per_hour")
+	check(m.MaxTrackedPeople >= 1 && m.MaxTrackedPeople <= 1_000_000, "notifications.max_tracked_people")
+	check(m.MaxPendingCodes >= 1 && m.MaxPendingCodes <= 1_000_000, "notifications.max_pending_codes")
 	channels := true
 	for name, ch := range m.Channels {
 		if name != "email" && name != "phone" {
 			channels = false
 			continue
 		}
-		check(validMessagingToken(ch.SenderProfile) && validMessagingToken(ch.TemplateID) && validTemplateVersion(ch.TemplateVersion) && validMessagingToken(ch.Locale), "messaging.channels."+name)
+		check(validNotificationsToken(ch.SenderProfile) && validNotificationsToken(ch.TemplateID) && validTemplateVersion(ch.TemplateVersion) && validNotificationsToken(ch.Locale), "notifications.channels."+name)
 	}
-	check(channels && len(m.Channels) > 0, "messaging.channels")
+	check(channels && len(m.Channels) > 0, "notifications.channels")
 	contacts := len(m.ContactFields) == len(m.Channels)
 	for name, field := range m.ContactFields {
 		_, configured := m.Channels[name]
@@ -247,10 +250,10 @@ func (m *MessagingConfig) validate(check func(bool, string), provisioned []strin
 			contacts = false
 		}
 	}
-	check(contacts, "messaging.contact_fields")
+	check(contacts, "notifications.contact_fields")
 }
 
-// validTemplateVersion applies Registry Messaging's rule for a template
+// validTemplateVersion applies the Notifications rule for a template
 // version: 1 to 32 lowercase letters, digits, dots or hyphens, starting with a
 // letter or digit, with no empty dot-separated run.
 func validTemplateVersion(s string) bool {
@@ -265,8 +268,8 @@ func validTemplateVersion(s string) bool {
 	return !strings.Contains(s, "..") && !strings.HasSuffix(s, ".")
 }
 
-// validMessagingToken accepts the visible ASCII identifiers Registry Messaging uses.
-func validMessagingToken(s string) bool {
+// validNotificationsToken accepts the visible ASCII identifiers Registry Notifications uses.
+func validNotificationsToken(s string) bool {
 	if s == "" || len(s) > 128 {
 		return false
 	}

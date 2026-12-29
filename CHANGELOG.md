@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- Add a production one-time-code path through Registry Messaging, configured by a
-  top-level `messaging` block. The provider reads the person's contact from BREG,
-  generates a single-use code and asks Messaging to send it from a reviewed email
+- **BREAKING:** If you used the unreleased `messaging` verifier, move to
+  `notifications` with the matching Registry Notifications package and issuer
+  grants. See the [migration steps](docs/esignet-configuration.md#upgrading-the-otp-verifier)
+  before restarting. Released 0.6.1 did not include this verifier.
+
+- Add a production one-time-code path through Registry Notifications, configured by a
+  top-level `notifications` block. The provider reads the person's contact from BREG,
+  generates a single-use code and asks Notifications to send it from a reviewed email
   or SMS template. The send runs after the request returns, so known, unknown,
   ineligible, contactless and limited people get the same result and a failed
   send is reported only through the new `provider.WithOperatorSignal` option. One
@@ -18,12 +23,12 @@
   (both default 100000), refuse every request when full, and are pruned at most
   once a second. `resend_cooldown_seconds` must be at least three times
   `http.timeout_seconds`. The shipped image logs one fixed line per operator
-  event kind. Messaging keeps the
+  event kind. Notifications keeps the
   rendered message for its payload retention period, so database readers,
   backups and the email or SMS provider can see a live code during its validity.
-- Add `examples/messaging-otp`, a Messaging package with an email template, an SMS
+- Add `examples/notifications-otp`, a Notifications package with an email template, an SMS
   template, their sender profiles and an access profile for this client.
-- Share the challenge handling between the Mailpit and Messaging verifiers, and
+- Share the challenge handling between the Mailpit and Notifications verifiers, and
   let the token client serve more than one resource. The Mailpit demo behaves as
   before.
 - Reject a send request for a channel the deployment does not offer as an invalid

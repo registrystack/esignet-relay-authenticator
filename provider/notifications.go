@@ -18,24 +18,24 @@ import (
 
 const (
 	defaultMaxTrackedPeople = 100_000
-	// maxInFlightSends caps the Messaging calls running at once. A send past the
+	// maxInFlightSends caps the Notifications calls running at once. A send past the
 	// cap is dropped and reported to the operator signal.
 	maxInFlightSends = 64
 	// failureLockThreshold is the failed verifications per person, within one
 	// window, after which codes stop being issued and accepted for that person.
-	failureLockThreshold = 10
-	limiterWindow        = time.Hour
-	sweepInterval        = time.Second
-	maxMessagingEmail    = 254
+	failureLockThreshold  = 10
+	limiterWindow         = time.Hour
+	sweepInterval         = time.Second
+	maxNotificationsEmail = 254
 )
 
 var e164 = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
 
-// validMessagingEmail applies Registry Messaging's recipient rule: one
+// validNotificationsEmail applies the Notifications recipient rule: one
 // local@domain address of visible ASCII with a dotted domain and none of < > , ;.
-func validMessagingEmail(s string) bool {
+func validNotificationsEmail(s string) bool {
 	local, domain, ok := strings.Cut(s, "@")
-	if !ok || len(s) > maxMessagingEmail || local == "" || !strings.Contains(domain, ".") ||
+	if !ok || len(s) > maxNotificationsEmail || local == "" || !strings.Contains(domain, ".") ||
 		strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "@") {
 		return false
 	}
@@ -47,14 +47,14 @@ func validMessagingEmail(s string) bool {
 	return true
 }
 
-// messagingVerifier sends one-time codes through Registry Messaging to the
+// notificationsVerifier sends one-time codes through Registry Notifications to the
 // contact held in BREG for the person who asked. Pending challenges and limits
 // are held in process memory, so run one replica (or sticky routing) and expect
 // a restart to drop them.
-type messagingVerifier struct {
+type notificationsVerifier struct {
 	*challengeStore
 	p      *Provider
-	config MessagingConfig
+	config NotificationsConfig
 	tokens tokenSource
 	limits *personLimiter
 	slots  chan struct{}
@@ -64,8 +64,8 @@ type messagingVerifier struct {
 	nextSweep time.Time
 }
 
-func newMessagingVerifier(p *Provider, c MessagingConfig) *messagingVerifier {
-	v := &messagingVerifier{
+func newNotificationsVerifier(p *Provider, c NotificationsConfig) *notificationsVerifier {
+	v := &notificationsVerifier{
 		challengeStore: newChallengeStore(time.Duration(c.CodeTTLSeconds)*time.Second, c.MaxPendingCodes),
 		p:              p,
 		config:         c,
@@ -81,7 +81,7 @@ func newMessagingVerifier(p *Provider, c MessagingConfig) *messagingVerifier {
 var channelOrder = []string{"email", "phone"}
 
 // channels lists the configured channels in preference order.
-func (v *messagingVerifier) channels() []string {
+func (v *notificationsVerifier) channels() []string {
 	out := make([]string, 0, len(channelOrder))
 	for _, name := range channelOrder {
 		if _, ok := v.config.Channels[name]; ok {
@@ -91,11 +91,11 @@ func (v *messagingVerifier) channels() []string {
 	return out
 }
 
-func (v *messagingVerifier) emit(e OperatorEvent) { v.p.emit(e) }
+func (v *notificationsVerifier) emit(e OperatorEvent) { v.p.emit(e) }
 
 // maintain prunes the limiter and sweeps the store, at most once a second, so a
 // request never pays for a full scan and memory stays bounded below the limits.
-func (v *messagingVerifier) maintain() {
+func (v *notificationsVerifier) maintain() {
 	now := v.now()
 	v.sweepMu.Lock()
 	due := !now.Before(v.nextSweep)
@@ -111,16 +111,16 @@ func (v *messagingVerifier) maintain() {
 
 // SendOTP gives the same outward result whether or not a message is sent for a
 // known, unknown, ineligible or contactless person, and when a limit applies.
-// The Messaging call runs after the result is returned, so its outcome cannot
+// The Notifications call runs after the result is returned, so its outcome cannot
 // reveal who exists. Only a malformed request, an unreachable BREG, or a full
 // challenge store or limiter (which refuse everyone alike) is an error.
 //
 // Stored state is a function of the requests received, never of what BREG or
-// Messaging answered. An admitted request spends its cooldown and hourly budget
+// Notifications answered. An admitted request spends its cooldown and hourly budget
 // and stores one challenge, whatever happens next. Nothing is refunded and no
-// answer deletes an entry. A person who retries during a Messaging outage can
+// answer deletes an entry. A person who retries during a Notifications outage can
 // therefore use up the hourly budget and be held silently after it ends.
-func (v *messagingVerifier) SendOTP(ctx context.Context, r OTPRequest) error {
+func (v *notificationsVerifier) SendOTP(ctx context.Context, r OTPRequest) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -180,11 +180,11 @@ func (v *messagingVerifier) SendOTP(ctx context.Context, r OTPRequest) error {
 	return nil
 }
 
-// deliver runs one Messaging call on a context of its own. The call lasts at
+// deliver runs one Notifications call on a context of its own. The call lasts at
 // most twice the HTTP timeout. With the BREG lookup before it, a request lives
 // at most three timeouts, which the resend cooldown must cover, so two sends
 // for one person and binding never overlap.
-func (v *messagingVerifier) deliver(ctx context.Context, key challengeKey, c, previous challenge, replaced bool, channel, contact, code string) {
+func (v *notificationsVerifier) deliver(ctx context.Context, key challengeKey, c, previous challenge, replaced bool, channel, contact, code string) {
 	defer v.sends.Done()
 	defer func() { <-v.slots }()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Duration(v.p.config.HTTP.TimeoutSeconds)*time.Second)
@@ -203,12 +203,12 @@ func (v *messagingVerifier) deliver(ctx context.Context, key challengeKey, c, pr
 }
 
 // wait blocks until every started send has finished.
-func (v *messagingVerifier) wait() { v.sends.Wait() }
+func (v *notificationsVerifier) wait() { v.sends.Wait() }
 
 // Verify counts a wrong code against the person only when a challenge was
 // pending for the binding, so verification traffic for requests nobody made
 // neither locks a person nor adds limiter entries.
-func (v *messagingVerifier) Verify(ctx context.Context, r ChallengeRequest) error {
+func (v *notificationsVerifier) Verify(ctx context.Context, r ChallengeRequest) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -230,7 +230,7 @@ func (v *messagingVerifier) Verify(ctx context.Context, r ChallengeRequest) erro
 // contact returns the first channel, in preference order, that holds a valid
 // contact for the person, or "" when the person is unknown, not eligible for
 // sign-in, or has no usable contact. One BREG lookup reads every candidate.
-func (v *messagingVerifier) contact(ctx context.Context, identifier string, channels []string) (channel, contact string, err error) {
+func (v *notificationsVerifier) contact(ctx context.Context, identifier string, channels []string) (channel, contact string, err error) {
 	fields := append([]string(nil), v.p.config.BREG.AccountCheckFields...)
 	for _, name := range channels {
 		if field := v.config.ContactFields[name]; !contains(fields, field) {
@@ -249,7 +249,7 @@ func (v *messagingVerifier) contact(ctx context.Context, identifier string, chan
 	}
 	for _, name := range channels {
 		contact, _ := values[v.config.ContactFields[name]].(string)
-		if (name == "email" && validMessagingEmail(contact)) || (name == "phone" && e164.MatchString(contact)) {
+		if (name == "email" && validNotificationsEmail(contact)) || (name == "phone" && e164.MatchString(contact)) {
 			return name, contact, nil
 		}
 	}
@@ -260,7 +260,7 @@ type sendOutcome int
 
 const (
 	sendAccepted sendOutcome = iota
-	// sendRefused: Messaging answered with a 4xx, so no message can reach the recipient.
+	// sendRefused: Notifications answered with a 4xx, so no message can reach the recipient.
 	sendRefused
 	// sendNotSent: the request never left the relay.
 	sendNotSent
@@ -270,9 +270,9 @@ const (
 
 // send submits one message. A send is not retried by the relay. The Go HTTP
 // transport may replay it once on a stale keep-alive connection, which is
-// harmless because Messaging answers a repeated Idempotency-Key and body with
+// harmless because Notifications answers a repeated Idempotency-Key and body with
 // the stored receipt.
-func (v *messagingVerifier) send(ctx context.Context, channel, contact, code string, expires time.Time) sendOutcome {
+func (v *notificationsVerifier) send(ctx context.Context, channel, contact, code string, expires time.Time) sendOutcome {
 	token, err := v.tokens.accessToken(ctx)
 	if err != nil {
 		return sendNotSent

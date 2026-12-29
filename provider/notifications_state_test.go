@@ -23,7 +23,7 @@ func unknownPerson(w http.ResponseWriter) {
 
 // storedState summarises what the relay holds: one line per limiter entry
 // (without the keyed hash, which differs per process) and the pending count.
-func (m *messagingFixture) storedState() string {
+func (m *notificationsFixture) storedState() string {
 	v := m.verifier()
 	v.limits.mu.Lock()
 	var entries []string
@@ -43,20 +43,20 @@ func (m *messagingFixture) storedState() string {
 }
 
 // The relay's stored state and its BREG traffic are a function of the requests
-// it received, never of whether the person exists or what Messaging answered.
-func TestMessagingStateDoesNotDependOnWhoExists(t *testing.T) {
+// it received, never of whether the person exists or what Notifications answered.
+func TestNotificationsStateDoesNotDependOnWhoExists(t *testing.T) {
 	scenarios := []struct {
 		name  string
-		setup func(*messagingFixture)
+		setup func(*notificationsFixture)
 	}{
-		{"messaging accepts", func(*messagingFixture) {}},
-		{"messaging 429", func(m *messagingFixture) {
+		{"notifications accepts", func(*notificationsFixture) {}},
+		{"notifications 429", func(m *notificationsFixture) {
 			m.setHandler(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusTooManyRequests)
 				fmt.Fprint(w, `{"code":"rate-limit.exceeded"}`)
 			})
 		}},
-		{"messaging times out", func(m *messagingFixture) {
+		{"notifications times out", func(m *notificationsFixture) {
 			m.setHandler(func(_ http.ResponseWriter, r *http.Request) {
 				select {
 				case <-time.After(5 * time.Second):
@@ -64,11 +64,11 @@ func TestMessagingStateDoesNotDependOnWhoExists(t *testing.T) {
 				}
 			})
 		}},
-		{"send queue full", func(m *messagingFixture) { m.verifier().slots = make(chan struct{}) }},
+		{"send queue full", func(m *notificationsFixture) { m.verifier().slots = make(chan struct{}) }},
 	}
 	// run sends the same requests and wrong codes to a fixture and reports the
 	// BREG lookups each made and the state left behind.
-	run := func(t *testing.T, m *messagingFixture) (lookups []int32, state string) {
+	run := func(t *testing.T, m *notificationsFixture) (lookups []int32, state string) {
 		other := func(tx string) OTPRequest { r := otpRequest("email"); r.Binding.TransactionID = tx; return r }
 		steps := []struct {
 			advance time.Duration
@@ -99,9 +99,9 @@ func TestMessagingStateDoesNotDependOnWhoExists(t *testing.T) {
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
-			known := newMessagingFixture(t, nil)
+			known := newNotificationsFixture(t, nil)
 			sc.setup(known)
-			gone := newMessagingFixture(t, nil)
+			gone := newNotificationsFixture(t, nil)
 			sc.setup(gone)
 			gone.setLookup(unknownPerson)
 			knownLookups, knownState := run(t, known)
@@ -118,8 +118,8 @@ func TestMessagingStateDoesNotDependOnWhoExists(t *testing.T) {
 
 // A full limiter refuses every request alike, including one from a person it
 // already tracks, so refusal does not reveal who signed in recently.
-func TestMessagingFullLimiterRefusesEveryone(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxTrackedPeople = 20 })
+func TestNotificationsFullLimiterRefusesEveryone(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxTrackedPeople = 20 })
 	m.setLookup(unknownPerson)
 	r := otpRequest("email")
 	for i := 0; i < 20; i++ {
@@ -146,8 +146,8 @@ func TestMessagingFullLimiterRefusesEveryone(t *testing.T) {
 
 // Failed verifications never create limiter entries, and a wrong code counts
 // only against a request that was actually made.
-func TestMessagingWrongCodesNeedAPendingChallenge(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxTrackedPeople = 50 })
+func TestNotificationsWrongCodesNeedAPendingChallenge(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxTrackedPeople = 50 })
 	for i := 0; i < 50; i++ {
 		err := m.p.verifier.Verify(context.Background(), ChallengeRequest{Identifier: fmt.Sprintf("guess-%d", i), IdentifierType: "uin", Binding: binding(), Challenge: "000000"})
 		if err != ErrChallengeFailed {
@@ -173,10 +173,10 @@ func TestMessagingWrongCodesNeedAPendingChallenge(t *testing.T) {
 
 // The store's fill level, checked before the lookup, does not depend on the
 // candidate, and no capacity is held while the lookup runs.
-func TestMessagingStoreCheckIgnoresTheCandidate(t *testing.T) {
+func TestNotificationsStoreCheckIgnoresTheCandidate(t *testing.T) {
 	t.Run("fill level after a known and an unknown candidate", func(t *testing.T) {
 		after := func(lookup func(http.ResponseWriter), id string) error {
-			m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxPendingCodes = 3 })
+			m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxPendingCodes = 3 })
 			v := m.verifier()
 			for i := 0; i < 2; i++ {
 				v.pending[challengeKey{identifier: fmt.Sprintf("filler-%d", i)}] = entry{hold: m.clock().Add(time.Minute)}
@@ -195,7 +195,7 @@ func TestMessagingStoreCheckIgnoresTheCandidate(t *testing.T) {
 		}
 	})
 	t.Run("slow lookups hold no capacity", func(t *testing.T) {
-		m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxPendingCodes = 2 })
+		m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxPendingCodes = 2 })
 		gate, entered := make(chan struct{}), make(chan struct{}, 2)
 		m.setLookup(func(w http.ResponseWriter) {
 			entered <- struct{}{}
@@ -223,7 +223,7 @@ func TestMessagingStoreCheckIgnoresTheCandidate(t *testing.T) {
 		}
 	})
 	t.Run("a refused send never removes an entry", func(t *testing.T) {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		m.setHandler(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
 		if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
 			t.Fatal(err)
@@ -237,8 +237,8 @@ func TestMessagingStoreCheckIgnoresTheCandidate(t *testing.T) {
 
 // The limiter and the store are swept at most once a second, not per request,
 // and the sweep also drops expired cooldowns so memory stays bounded.
-func TestMessagingSweepRunsOncePerSecond(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsSweepRunsOncePerSecond(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	v := m.verifier()
 	m.setLookup(unknownPerson)
 	if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
@@ -277,14 +277,14 @@ func TestMessagingSweepRunsOncePerSecond(t *testing.T) {
 	}
 }
 
-func TestMessagingResendCooldownCoversASend(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsResendCooldownCoversASend(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	c := m.fixture.config
-	mc := *c.Messaging
+	mc := *c.Notifications
 	mc.ResendCooldownSeconds = 2
-	c.Messaging = &mc
+	c.Notifications = &mc
 	_, err := New(c)
-	if err == nil || !strings.Contains(err.Error(), "messaging.resend_cooldown_seconds") || !strings.Contains(err.Error(), "http.timeout_seconds") {
+	if err == nil || !strings.Contains(err.Error(), "notifications.resend_cooldown_seconds") || !strings.Contains(err.Error(), "http.timeout_seconds") {
 		t.Fatalf("a cooldown shorter than three times the HTTP timeout must be refused, naming both keys: %v", err)
 	}
 	mc.ResendCooldownSeconds = 3
@@ -293,8 +293,8 @@ func TestMessagingResendCooldownCoversASend(t *testing.T) {
 	}
 }
 
-func TestMessagingChannelOrderIsEmailThenPhone(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsChannelOrderIsEmailThenPhone(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	if got := fmt.Sprint(m.verifier().channels()); got != "[email phone]" {
 		t.Fatalf("channels %s", got)
 	}
@@ -309,7 +309,7 @@ func TestOperatorSignalPanicIsContained(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	m := newMessagingFixture(t, nil)
+	m := newNotificationsFixture(t, nil)
 	p, err := New(m.fixture.config, WithOperatorSignal(func(OperatorEvent) { panic("callback failure") }))
 	if err != nil {
 		t.Fatal(err)
@@ -318,8 +318,8 @@ func TestOperatorSignalPanicIsContained(t *testing.T) {
 	if err := p.SendOTP(context.Background(), otpRequest("email")); err != nil {
 		t.Fatal(err)
 	}
-	p.verifier.(*messagingVerifier).wait()
-	full := p.verifier.(*messagingVerifier)
+	p.verifier.(*notificationsVerifier).wait()
+	full := p.verifier.(*notificationsVerifier)
 	full.slots = make(chan struct{})
 	r := otpRequest("email")
 	r.Binding.TransactionID = "another"
@@ -332,7 +332,7 @@ func TestOperatorSignalPanicIsContained(t *testing.T) {
 }
 
 // knownOnly makes BREG answer for the listed identifiers and 404 for the rest.
-func (m *messagingFixture) knownOnly(known ...string) {
+func (m *notificationsFixture) knownOnly(known ...string) {
 	m.fixture.handler = func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body struct {
@@ -353,10 +353,10 @@ func (m *messagingFixture) knownOnly(known ...string) {
 // Wrong codes between resends count the same for a known and an unknown person,
 // so the failure lock, the attempts left and the BREG traffic of the next
 // request do not reveal who exists.
-func TestMessagingFailureLockDoesNotDependOnWhoExists(t *testing.T) {
+func TestNotificationsFailureLockDoesNotDependOnWhoExists(t *testing.T) {
 	var got [2]string
 	for n, id := range []string{"known-1", "nobody"} {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		m.knownOnly("known-1")
 		r := otpRequest("email")
 		r.Identifier = id
@@ -392,10 +392,10 @@ func TestMessagingFailureLockDoesNotDependOnWhoExists(t *testing.T) {
 
 // A resend holds a known person's entry for the same time as an unknown
 // person's, so the store's fill level at the end of the hold does not differ.
-func TestMessagingEntryHoldDoesNotDependOnWhoExists(t *testing.T) {
+func TestNotificationsEntryHoldDoesNotDependOnWhoExists(t *testing.T) {
 	var got [2]string
 	for n, id := range []string{"known-1", "nobody"} {
-		m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxPendingCodes = 2 })
+		m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxPendingCodes = 2 })
 		m.knownOnly("known-1", "attacker")
 		r := otpRequest("email")
 		r.Identifier = id

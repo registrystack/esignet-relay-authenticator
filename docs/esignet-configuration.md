@@ -85,20 +85,20 @@ use authenticated TLS for operated services. Redirects are not followed.
 
 A deployment chooses one of three ways to verify a challenge:
 
-1. Registry Messaging, configured by the `messaging` block. This is the
+1. Registry Notifications, configured by the `notifications` block. This is the
    production path.
 2. A verifier of your own, supplied through
    `provider.New(cfg, provider.WithChallengeVerifier(verifier))`.
 3. A synthetic demo verifier (static code or Mailpit), for local flows only.
 
-They are mutually exclusive. The provider refuses to start when `messaging` is
+They are mutually exclusive. The provider refuses to start when `notifications` is
 combined with a `demo` verifier or with an injected verifier, and when the
-`messaging` block is incomplete.
+`notifications` block is incomplete.
 
-### Registry Messaging (production)
+### Registry Notifications (production)
 
-The provider asks [Registry Messaging](https://registrystack.org) to send the
-code. Messaging renders one reviewed template and sends it through the email or
+The provider asks [Registry Notifications](https://registrystack.org) to send the
+code. Notifications renders one reviewed template and sends it through the email or
 SMS provider the operator configured. A request for a code works like this:
 
 1. The provider reserves room for one pending code, then looks the person up in
@@ -109,12 +109,12 @@ SMS provider the operator configured. A request for a code works like this:
    those channels, it sends nothing and returns the same result as a successful
    send. Otherwise it uses the first channel with a valid contact, in the fixed
    order email, then phone.
-3. It generates a six-digit code, keeps a salted digest, starts the Messaging
+3. It generates a six-digit code, keeps a salted digest, starts the Notifications
    call in the background and returns. The message carries an `expiresAt` equal to
-   the code's expiry, so Messaging does not start a delivery after the code has
+   the code's expiry, so Notifications does not start a delivery after the code has
    expired. It cannot stop a delivery that is already under way and delayed.
 
-A contact is valid when Registry Messaging would accept it as a recipient. An
+A contact is valid when Registry Notifications would accept it as a recipient. An
 email address is one `local@domain` of visible ASCII, with a dotted domain that
 neither starts nor ends with a dot, and none of `< > , ;`. A phone number is E.164.
 
@@ -122,10 +122,10 @@ neither starts nor ends with a dot, and none of `< > , ;`. A phone number is E.1
 breg:
   # ... as above, plus the contact fields the register exposes
   provisioned_fields: [uin, status, givenName, familyName, email-address, phone-number]
-messaging:
-  base_url: https://messaging.example.org
-  token_resource: urn:messaging:production
-  token_scopes: [messaging:send]
+notifications:
+  base_url: https://notifications.example.org
+  token_resource: urn:notifications:production
+  token_scopes: [notifications:send]
   code_ttl_seconds: 300
   resend_cooldown_seconds: 60
   max_sends_per_hour: 5
@@ -149,8 +149,8 @@ messaging:
 
 | Key | Meaning |
 | --- | --- |
-| `base_url` | Messaging's URL. HTTPS unless `http.allow_insecure_http` is set. |
-| `token_resource`, `token_scopes` | The resource and scopes requested for the Messaging access token. The issuer must set Messaging's audience for them. |
+| `base_url` | Base URL for Registry Notifications. HTTPS unless `http.allow_insecure_http` is set. |
+| `token_resource`, `token_scopes` | The resource and scopes requested for the Notifications access token. The issuer must set the audience expected by the Notifications runtime. |
 | `code_ttl_seconds` | Code lifetime. Default 300, from 60 to 900. |
 | `resend_cooldown_seconds` | Minimum gap between sends to one person on one transaction. Default 60, up to 3600, and at least three times `http.timeout_seconds` (30 with the default timeout), because the BREG lookup and the send can each take that long and two sends for one person must never overlap. A smaller value is refused at startup. |
 | `max_sends_per_hour` | Sends to one person in any hour, across transactions. Default 5, from 1 to 60. |
@@ -159,24 +159,26 @@ messaging:
 | `contact_fields` | The BREG field holding the contact for each channel. Each must appear in `breg.provisioned_fields`. |
 | `channels` | One entry per offered channel, `email` or `phone`. Only configured channels are advertised to eSignet. |
 
-Each channel names the Messaging sender profile, the template id and version,
+Each channel names the Notifications sender profile, the template id and version,
 and one locale. The template receives two values, `code` (a string of six digits)
 and `minutes` (the whole minutes until expiry). A phone number must be in E.164
-form. [examples/messaging-otp](../examples/messaging-otp) holds an email
+form. [examples/notifications-otp](../examples/notifications-otp) holds an email
 template, an SMS template, their sender profiles and an access profile that lets
-only this client send only those templates. Check it with `messagingctl check`.
+only this client send only those templates. From the repository root run
+`notificationsctl check examples/notifications-otp`.
 
-The token request reuses `token_client`: the same client identity, the same
-private key file and the same issuer endpoint, with Messaging's own resource and
-scopes. Messaging must list the client in its `allowedClients`, and its access
-profile must list the client, the scopes, the sender profiles and the templates.
+The provider uses the same client identity, private key file, issuer endpoint
+and assertion audience as `token_client`. It requests a separate access token
+with the resource and scopes for Notifications. The trusted issuer entry in
+`authentication.oidc.issuers` must admit this client in `allowedClients`. The
+access profile must list the client, scopes, sender profiles and templates.
 The `http` settings (timeout, CA file, response limit and the insecure HTTP
-rule) apply to Messaging calls too.
+rule) apply to Notifications calls too.
 
-Each send carries a random `Idempotency-Key`. The provider does not retry it,
+Each `POST /v1/messages` carries a random `Idempotency-Key`. The provider does not retry it,
 but Go's HTTP transport may replay it once on a stale keep-alive connection.
-That is harmless, because Messaging answers a repeated key and body with the
-stored receipt.
+That is harmless, because Notifications answers a repeated key and body with the
+stored receipt. Acceptance means queued. Delivery may still fail.
 
 The call runs on its own context with a timeout of twice `http.timeout_seconds`,
 and at most 64 calls run at once. The 64 is fixed, not configurable, and a call
@@ -188,18 +190,49 @@ the event kind in an `event` field and fixed text otherwise. Library users pass
 `provider.WithOperatorSignal(func(provider.OperatorEvent) {})` to `provider.New`.
 It must be safe for concurrent use and must not block, and the provider contains
 a panic in it. Both receive one of these fixed kinds and never a code, contact,
-identifier or Messaging response:
+identifier or Notifications response:
 
 | Event | Meaning | What happened to the code |
 | --- | --- | --- |
-| `send-refused` | Messaging answered with a 4xx, for example a rate limit or an unknown template. | The earlier code, if any, is restored. The cooldown and budget stay spent. |
+| `send-refused` | Notifications answered with a 4xx, for example a rate limit or an unknown template. | The earlier code, if any, is restored. The cooldown and budget stay spent. |
 | `send-failed` | The call could not be made or its outcome is unknown, for example a timeout. | Kept, in case the message arrives. The cooldown and budget stay spent. |
 | `send-dropped` | 64 calls were already running. | Not sent. The cooldown and budget stay spent. |
 | `limiter-full` | The limiter is at `max_tracked_people`. The request was refused. | None issued. |
 | `store-full` | The pending store is at `max_pending_codes`. The request was refused. | None issued. |
 
-Every sign-in code shares Messaging's access profile limits, so a rate limit
+All sign-in codes share the Notifications access profile limits. A rate limit
 there refuses sends for everyone until it passes. Watch `send-refused`.
+
+### Upgrading the OTP verifier
+
+Only builds after 0.6.1 with the unreleased `messaging` block need this change.
+Static OTP, Mailpit and injected verifiers keep their existing configuration.
+
+1. Save the current build, configuration, package and issuer grants. Prepare a
+   copy with the top-level key changed from `messaging` to `notifications`.
+   The old key is refused, including when both keys appear. Go callers use
+   `Config.Notifications`, `NotificationsConfig` and `NotificationsChannelConfig`.
+   Keep operator-assigned URLs, resource URIs, client and key IDs, the assertion
+   audience, BREG grants and the PSUT secret unchanged unless their owners
+   have explicitly changed them.
+2. Prepare the matching Registry Notifications runtime and tools. Follow the
+   [example](../examples/notifications-otp) to check a new project revision
+   with `notifications.yaml`, the new project, provider and template kinds,
+   and maps keyed by ID for providers, sender profiles and access profiles.
+   Keep template versions, sender IDs and client restrictions. Leave existing
+   packages, queued messages and receipts with their original identities.
+3. For the example grant, replace `messaging:send` with `notifications:send`
+   in the issuer grant, access profile and `notifications.token_scopes` together.
+   The issuer owner must authorize that change. Custom scopes are passed through
+   as configured. Check the token audience for this resource separately from
+   the client assertion audience. Obtain fresh tokens after changing grants.
+4. Before switching, verify both channels with synthetic contacts and a local
+   sink. Pause new code requests and let pending codes expire or finish on the
+   old process. A restart clears pending codes and rate limits. Keep edge rate
+   limits active. Until the first new send, roll back by restoring the saved
+   build, package, configuration and grants together. After the switch, leave
+   uncertain sends for the Notifications operator to reconcile. The relay
+   does not store receipts or replay queued messages.
 
 ### Limits and bounds
 
@@ -241,7 +274,7 @@ not rate limit by caller.
 The per-person limits can be used against a named person. Anyone who knows an
 identifier can use up its hourly budget with a few requests, so that person is
 told a code was sent while nothing arrives, for up to an hour. Nothing is
-refunded, so a person who retries during a Messaging outage can use up their own
+refunded, so a person who retries during a Notifications outage can use up their own
 hourly budget and be held silently after the outage ends. A wrong code locks a
 person only after they requested a code, and ten failures an hour is the
 ceiling, so sustained, loud guessing against one person reaches about 240 guesses
@@ -250,10 +283,10 @@ mitigation.
 
 What this does not hide:
 
-- Messaging's API never returns the recipient, the rendered message or the
+- The Notifications API never returns the recipient, the rendered message or the
   template data. It keeps them for its payload retention period (1 to 30 days,
   default 7). The exposure is a live code during its validity for whoever can
-  read Messaging's database or backups, and for the email or SMS provider.
+  read the Notifications database or backups, and for the email or SMS provider.
 - Pending codes and limits live in one process. Run one replica or route each
   eSignet session to the same replica. Per-person limits multiply by the number
   of replicas. A restart drops pending codes.
@@ -269,7 +302,7 @@ or subject values. Verification failure stops before token acquisition and BREG.
 
 ### Synthetic demo verifiers
 
-The shipped factory has no implicit verifier. It fails startup unless Messaging is
+The shipped factory has no implicit verifier. It fails startup unless Notifications is
 configured, a real verifier is injected or synthetic mode is explicitly enabled:
 
 ```yaml
@@ -305,7 +338,7 @@ most 100000 pending challenges and loses them on restart. SMTP delivery
 failure creates no new challenge. This mode uses unencrypted local SMTP and cannot
 establish ownership of a real email address or a person's identity. Keep it
 restricted to synthetic local demonstrations. A production integration uses
-Registry Messaging or supplies its own `ChallengeVerifier`.
+Registry Notifications or supplies its own `ChallengeVerifier`.
 
 ## eSignet configuration
 
