@@ -1,23 +1,23 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/messaging/project/project.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-kind: MessagingProject
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/notifications/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+kind: NotificationsProject
 project:
   id: esignet-sign-in-codes
   version: "1"
 # One email relay and one SMS gateway. The endpoints and credentials of each
 # are runtime configuration, not part of this package.
 providers:
-  - id: mail-relay
+  mail-relay:
     type: smtp
-  - id: sms-gateway
+  sms-gateway:
     type: http
     idempotentSubmit: true
 senderProfiles:
-  - id: otp-email
+  otp-email:
     channel: email
     provider: mail-relay
     sender: sign-in@example.org
-  - id: otp-sms
+  otp-sms:
     channel: sms
     provider: sms-gateway
     sender: Registry
@@ -30,9 +30,9 @@ templates:
 # Only the relay's client may send, and only these two templates through these
 # two sender profiles. It may not send direct content or read other messages.
 accessProfiles:
-  - id: esignet-relay
+  esignet-relay:
     principalClaim: sub
-    requiredScopes: [messaging:send]
+    requiredScopes: [notifications:send]
     requesterClients: [esignet-source]
     actorKind: service
     actsAs: sender

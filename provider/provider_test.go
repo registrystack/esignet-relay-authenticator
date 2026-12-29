@@ -98,6 +98,9 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 func (f *fixture) checkAssertion(r *http.Request) {
+	f.checkAssertionFor(r, f.p.config.TokenClient.Resource, "registry.read records.lookup")
+}
+func (f *fixture) checkAssertionFor(r *http.Request, resource, scope string) {
 	t := f.t
 	if r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
 		t.Error("wrong token endpoint method/content type")
@@ -105,7 +108,7 @@ func (f *fixture) checkAssertion(r *http.Request) {
 	if e := r.ParseForm(); e != nil {
 		t.Error(e)
 	}
-	if len(r.PostForm) != 6 || r.Form.Get("grant_type") != "client_credentials" || r.Form.Get("client_id") != "client" || r.Form.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" || r.Form.Get("resource") != f.p.config.TokenClient.Resource || r.Form.Get("scope") != "registry.read records.lookup" {
+	if len(r.PostForm) != 6 || r.Form.Get("grant_type") != "client_credentials" || r.Form.Get("client_id") != "client" || r.Form.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" || r.Form.Get("resource") != resource || r.Form.Get("scope") != scope {
 		t.Error("wrong token request form")
 	}
 	parts := strings.Split(r.Form.Get("client_assertion"), ".")

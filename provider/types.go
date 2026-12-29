@@ -43,13 +43,13 @@ type Option func(*Provider)
 func WithChallengeVerifier(v ChallengeVerifier) Option { return func(p *Provider) { p.verifier = v } }
 
 // OperatorEvent names a condition an operator may need to act on. It carries no
-// code, contact, identifier or Messaging response.
+// code, contact, identifier or Notifications response.
 type OperatorEvent string
 
 const (
-	// EventSendRefused: Registry Messaging refused a message, so no message went out.
+	// EventSendRefused: Registry Notifications refused a message, so no message went out.
 	EventSendRefused OperatorEvent = "send-refused"
-	// EventSendFailed: a message could not be handed to Registry Messaging and its outcome is unknown.
+	// EventSendFailed: a message could not be handed to Registry Notifications and its outcome is unknown.
 	EventSendFailed OperatorEvent = "send-failed"
 	// EventSendDropped: too many sends were in flight, so a message was not sent.
 	EventSendDropped OperatorEvent = "send-dropped"

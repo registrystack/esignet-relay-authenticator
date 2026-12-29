@@ -23,8 +23,8 @@ type sentMessage struct {
 	body                          map[string]any
 }
 
-// messagingFixture runs fakes for the token endpoint, BREG and Registry Messaging.
-type messagingFixture struct {
+// notificationsFixture runs fakes for the token endpoint, BREG and Registry Notifications.
+type notificationsFixture struct {
 	*fixture
 	server *httptest.Server
 	// mu guards every field below, because sends run on their own goroutines.
@@ -37,54 +37,54 @@ type messagingFixture struct {
 	events  []OperatorEvent
 }
 
-func (m *messagingFixture) setHandler(f func(http.ResponseWriter, *http.Request)) {
+func (m *notificationsFixture) setHandler(f func(http.ResponseWriter, *http.Request)) {
 	m.mu.Lock()
 	m.handler = f
 	m.mu.Unlock()
 }
 
-func (m *messagingFixture) setLookup(f func(http.ResponseWriter)) {
+func (m *notificationsFixture) setLookup(f func(http.ResponseWriter)) {
 	m.mu.Lock()
 	m.lookup = f
 	m.mu.Unlock()
 }
 
-func (m *messagingFixture) clock() time.Time {
+func (m *notificationsFixture) clock() time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.now
 }
 
-func (m *messagingFixture) advance(d time.Duration) {
+func (m *notificationsFixture) advance(d time.Duration) {
 	m.mu.Lock()
 	m.now = m.now.Add(d)
 	m.mu.Unlock()
 }
 
-func (m *messagingFixture) signal(e OperatorEvent) {
+func (m *notificationsFixture) signal(e OperatorEvent) {
 	m.mu.Lock()
 	m.events = append(m.events, e)
 	m.mu.Unlock()
 }
 
 // signals returns the operator events seen so far, after in-flight sends finish.
-func (m *messagingFixture) signals() []OperatorEvent {
+func (m *notificationsFixture) signals() []OperatorEvent {
 	m.verifier().wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]OperatorEvent(nil), m.events...)
 }
 
-func newMessagingFixture(t *testing.T, mutate func(*Config)) *messagingFixture {
+func newNotificationsFixture(t *testing.T, mutate func(*Config)) *notificationsFixture {
 	t.Helper()
-	m := &messagingFixture{fixture: newFixture(t), now: time.Unix(2_000_000_000, 0)}
+	m := &notificationsFixture{fixture: newFixture(t), now: time.Unix(2_000_000_000, 0)}
 	m.person = map[string]any{"uin": "subject-canary", "status": "active", "email-address": "ada@example.test", "phone-number": "+94112223344"}
 	m.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var decoded map[string]any
 		_ = json.Unmarshal(body, &decoded)
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" || r.Header.Get("Content-Type") != "application/json" {
-			t.Error("wrong Messaging route")
+			t.Error("wrong Notifications route")
 		}
 		m.mu.Lock()
 		m.sent = append(m.sent, sentMessage{r.Header.Get("Authorization"), r.Header.Get("Idempotency-Key"), decoded})
@@ -99,13 +99,12 @@ func newMessagingFixture(t *testing.T, mutate func(*Config)) *messagingFixture {
 	}))
 	t.Cleanup(m.server.Close)
 	m.fixture.tokenHandler = func(w http.ResponseWriter, r *http.Request) {
-		m.fixture.checkAssertionFor(r)
 		token := "token-canary"
-		if r.Form.Get("resource") == "urn:messaging:test" {
-			token = "messaging-token-canary"
-			if r.Form.Get("scope") != "messaging:send" {
-				t.Error("wrong Messaging scope")
-			}
+		if r.FormValue("resource") == "urn:notifications:test" {
+			m.fixture.checkAssertionFor(r, "urn:notifications:test", "notifications:send")
+			token = "notifications-token-canary"
+		} else {
+			m.fixture.checkAssertion(r)
 		}
 		fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":300}`, token)
 	}
@@ -116,6 +115,9 @@ func newMessagingFixture(t *testing.T, mutate func(*Config)) *messagingFixture {
 		if lookup != nil {
 			lookup(w)
 			return
+		}
+		if r.Header.Get("Authorization") != "Bearer token-canary" {
+			t.Error("wrong BREG credentials")
 		}
 		selected := strings.Split(r.URL.Query().Get("$select"), ",")
 		domain := map[string]any{}
@@ -129,12 +131,12 @@ func newMessagingFixture(t *testing.T, mutate func(*Config)) *messagingFixture {
 	c := m.fixture.config
 	c.BREG.ProvisionedFields = append(append([]string(nil), c.BREG.ProvisionedFields...), "email-address", "phone-number")
 	c.HTTP.TimeoutSeconds = 1
-	c.Messaging = &MessagingConfig{
+	c.Notifications = &NotificationsConfig{
 		BaseURL:       m.server.URL,
-		TokenResource: "urn:messaging:test",
-		TokenScopes:   []string{"messaging:send"},
+		TokenResource: "urn:notifications:test",
+		TokenScopes:   []string{"notifications:send"},
 		ContactFields: map[string]string{"email": "email-address", "phone": "phone-number"},
-		Channels: map[string]MessagingChannelConfig{
+		Channels: map[string]NotificationsChannelConfig{
 			"email": {SenderProfile: "otp-email", TemplateID: "sign-in-code-email", TemplateVersion: "1", Locale: "en"},
 			"phone": {SenderProfile: "otp-sms", TemplateID: "sign-in-code-sms", TemplateVersion: "1", Locale: "en"},
 		},
@@ -152,14 +154,16 @@ func newMessagingFixture(t *testing.T, mutate func(*Config)) *messagingFixture {
 	return m
 }
 
-func (m *messagingFixture) verifier() *messagingVerifier { return m.p.verifier.(*messagingVerifier) }
-func (m *messagingFixture) sentCount() int {
+func (m *notificationsFixture) verifier() *notificationsVerifier {
+	return m.p.verifier.(*notificationsVerifier)
+}
+func (m *notificationsFixture) sentCount() int {
 	m.verifier().wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.sent)
 }
-func (m *messagingFixture) lastCode(t *testing.T) string {
+func (m *notificationsFixture) lastCode(t *testing.T) string {
 	t.Helper()
 	m.verifier().wait()
 	m.mu.Lock()
@@ -181,30 +185,20 @@ func challengeFor(code string) ChallengeRequest {
 	return ChallengeRequest{Identifier: "subject-canary", IdentifierType: "uin", Binding: binding(), Challenge: code}
 }
 
-// checkAssertionFor parses the form and checks the shared client identity.
-func (f *fixture) checkAssertionFor(r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		f.t.Error(err)
-	}
-	if r.Form.Get("client_id") != "client" || r.Form.Get("client_assertion") == "" || r.Form.Get("grant_type") != "client_credentials" {
-		f.t.Error("token request does not use the shared client identity")
-	}
-}
-
-func TestMessagingSendReachesMessagingAndVerifiesOnce(t *testing.T) {
+func TestNotificationsSendAndVerifyOnce(t *testing.T) {
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
-	m := newMessagingFixture(t, nil)
+	m := newNotificationsFixture(t, nil)
 	if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
 		t.Fatal(err)
 	}
 	if m.sentCount() != 1 {
-		t.Fatal("expected one Messaging call")
+		t.Fatal("expected one Notifications call")
 	}
 	s := m.sent[0]
-	if s.authorization != "Bearer messaging-token-canary" || len(s.idempotencyKey) < 16 || len(s.idempotencyKey) > 128 {
-		t.Fatal("wrong Messaging credentials or idempotency key")
+	if s.authorization != "Bearer notifications-token-canary" || len(s.idempotencyKey) < 16 || len(s.idempotencyKey) > 128 {
+		t.Fatal("wrong Notifications credentials or idempotency key")
 	}
 	code := m.lastCode(t)
 	want := map[string]any{
@@ -218,7 +212,7 @@ func TestMessagingSendReachesMessagingAndVerifiesOnce(t *testing.T) {
 	got, _ := json.Marshal(s.body)
 	exp, _ := json.Marshal(want)
 	if string(got) != string(exp) {
-		t.Fatalf("wrong Messaging body: %s", got)
+		t.Fatalf("wrong Notifications body: %s", got)
 	}
 	// The BREG lookup reads the account-check fields and the channel's contact field only.
 	if m.lookupCalls.Load() != 1 || m.tokenCalls.Load() != 2 {
@@ -234,15 +228,34 @@ func TestMessagingSendReachesMessagingAndVerifiesOnce(t *testing.T) {
 	if err := m.p.verifier.Verify(context.Background(), challengeFor(code)); err != ErrChallengeFailed {
 		t.Fatal("code reused")
 	}
-	for _, secret := range []string{code, "ada@example.test", "+94112223344", "subject-canary", "messaging-token-canary", s.idempotencyKey} {
+	for _, secret := range []string{code, "ada@example.test", "+94112223344", "subject-canary", "notifications-token-canary", s.idempotencyKey} {
 		if strings.Contains(logs.String(), secret) {
 			t.Fatal("sensitive value logged")
 		}
 	}
 }
 
-func TestMessagingPhoneChannelAndChannelSupport(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsWrongScopeStopsBeforeSend(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
+	issue := m.fixture.tokenHandler
+	m.fixture.tokenHandler = func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("resource") != "urn:notifications:test" {
+			issue(w, r)
+			return
+		}
+		m.fixture.checkAssertionFor(r, "urn:notifications:test", "notifications:send")
+		fmt.Fprint(w, `{"access_token":"token-canary","token_type":"Bearer","expires_in":300,"scope":"registry.read"}`)
+	}
+	if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
+		t.Fatal(err)
+	}
+	if events := m.signals(); len(events) != 1 || events[0] != EventSendFailed || m.sentCount() != 0 {
+		t.Fatal("a token missing the send scope must fail privately before delivery")
+	}
+}
+
+func TestNotificationsPhoneChannelAndChannelSupport(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	if got := m.p.SupportedOTPChannels(); len(got) != 2 || got[0] != "email" || got[1] != "phone" {
 		t.Fatalf("wrong channels %v", got)
 	}
@@ -254,9 +267,9 @@ func TestMessagingPhoneChannelAndChannelSupport(t *testing.T) {
 	if s.body["senderProfile"] != "otp-sms" || fmt.Sprint(s.body["to"]) != "map[phone:+94112223344]" || fmt.Sprint(s.body["template"]) != "map[id:sign-in-code-sms version:1]" {
 		t.Fatal("wrong SMS message")
 	}
-	emailOnly := newMessagingFixture(t, func(c *Config) {
-		delete(c.Messaging.Channels, "phone")
-		delete(c.Messaging.ContactFields, "phone")
+	emailOnly := newNotificationsFixture(t, func(c *Config) {
+		delete(c.Notifications.Channels, "phone")
+		delete(c.Notifications.ContactFields, "phone")
 	})
 	if got := emailOnly.p.SupportedOTPChannels(); len(got) != 1 || got[0] != "email" {
 		t.Fatalf("wrong channels %v", got)
@@ -266,8 +279,8 @@ func TestMessagingPhoneChannelAndChannelSupport(t *testing.T) {
 	}
 }
 
-func TestMessagingCodeExpiryAttemptsAndBinding(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsCodeExpiryAttemptsAndBinding(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	send := func() string {
 		if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
 			t.Fatal(err)
@@ -300,10 +313,10 @@ func TestMessagingCodeExpiryAttemptsAndBinding(t *testing.T) {
 	}
 }
 
-func TestMessagingCooldownAndHourlyBudget(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) {
-		c.Messaging.ResendCooldownSeconds = 60
-		c.Messaging.MaxSendsPerHour = 3
+func TestNotificationsCooldownAndHourlyBudget(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) {
+		c.Notifications.ResendCooldownSeconds = 60
+		c.Notifications.MaxSendsPerHour = 3
 	})
 	send := func() {
 		if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
@@ -348,7 +361,7 @@ func TestMessagingCooldownAndHourlyBudget(t *testing.T) {
 	}
 }
 
-func TestMessagingNoEnumeration(t *testing.T) {
+func TestNotificationsNoEnumeration(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		person map[string]any
@@ -365,7 +378,7 @@ func TestMessagingNoEnumeration(t *testing.T) {
 		{name: "non-string email", person: map[string]any{"uin": "subject-canary", "status": "active", "email-address": 7}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newMessagingFixture(t, nil)
+			m := newNotificationsFixture(t, nil)
 			if tc.person != nil {
 				m.person = tc.person
 			}
@@ -384,7 +397,7 @@ func TestMessagingNoEnumeration(t *testing.T) {
 		})
 	}
 	t.Run("invalid phone", func(t *testing.T) {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		m.person["phone-number"] = "0112223344"
 		if err := m.p.SendOTP(context.Background(), otpRequest("phone")); err != nil || m.sentCount() != 0 {
 			t.Fatal("non E.164 number used")
@@ -401,11 +414,11 @@ func hasEvent(events []OperatorEvent, want OperatorEvent) bool {
 	return false
 }
 
-// A failed Messaging call is invisible to the caller, who gets the same result
+// A failed Notifications call is invisible to the caller, who gets the same result
 // as for an unknown person, and visible to the operator as a fixed event kind.
-func TestMessagingSendFailuresAreSilentAndSignalled(t *testing.T) {
+func TestNotificationsSendFailuresAreSilentAndSignalled(t *testing.T) {
 	t.Run("refusal", func(t *testing.T) {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		m.setHandler(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			fmt.Fprint(w, `{"code":"template.locale-unavailable","detail":"ada@example.test"}`)
@@ -425,7 +438,7 @@ func TestMessagingSendFailuresAreSilentAndSignalled(t *testing.T) {
 		}
 	})
 	t.Run("refusal spends the hourly budget", func(t *testing.T) {
-		m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxSendsPerHour = 1 })
+		m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxSendsPerHour = 1 })
 		m.setHandler(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
 		_ = m.p.SendOTP(context.Background(), otpRequest("email"))
 		m.signals()
@@ -437,7 +450,7 @@ func TestMessagingSendFailuresAreSilentAndSignalled(t *testing.T) {
 		}
 	})
 	t.Run("timeout keeps the challenge and signals", func(t *testing.T) {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		m.setHandler(func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-time.After(3 * time.Second):
@@ -449,7 +462,7 @@ func TestMessagingSendFailuresAreSilentAndSignalled(t *testing.T) {
 			t.Fatalf("want nil, got %v", err)
 		}
 		if time.Since(start) > 500*time.Millisecond {
-			t.Fatal("SendOTP waited for Messaging")
+			t.Fatal("SendOTP waited for Notifications")
 		}
 		if events := m.signals(); len(events) != 1 || events[0] != EventSendFailed {
 			t.Fatalf("wrong events %v", events)
@@ -459,7 +472,7 @@ func TestMessagingSendFailuresAreSilentAndSignalled(t *testing.T) {
 		}
 	})
 	t.Run("rejected token is replaced", func(t *testing.T) {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		m.setHandler(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			fmt.Fprint(w, `{"code":"authentication.refused"}`)
@@ -476,11 +489,11 @@ func TestMessagingSendFailuresAreSilentAndSignalled(t *testing.T) {
 		}
 		m.signals()
 		if m.tokenCalls.Load() != before+1 {
-			t.Fatal("rejected Messaging token was reused")
+			t.Fatal("rejected Notifications token was reused")
 		}
 	})
 	t.Run("BREG unavailable is an error and still spends the budget", func(t *testing.T) {
-		m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxSendsPerHour = 1 })
+		m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxSendsPerHour = 1 })
 		m.setLookup(func(w http.ResponseWriter) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			fmt.Fprint(w, `{"code":"source.unavailable"}`)
@@ -496,35 +509,35 @@ func TestMessagingSendFailuresAreSilentAndSignalled(t *testing.T) {
 	})
 }
 
-// A Messaging 429, a full challenge store and a full send queue all give a
+// A Notifications 429, a full challenge store and a full send queue all give a
 // known person the same outward result as an unknown one.
-func TestMessagingOutwardResultIsIdenticalForKnownAndUnknown(t *testing.T) {
+func TestNotificationsOutwardResultIsIdenticalForKnownAndUnknown(t *testing.T) {
 	unknown := func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"code":"lookup.unresolved"}`)
 	}
 	for _, tc := range []struct {
 		name  string
-		setup func(m *messagingFixture)
+		setup func(m *notificationsFixture)
 		event OperatorEvent
 	}{
-		{"messaging 429", func(m *messagingFixture) {
+		{"notifications 429", func(m *notificationsFixture) {
 			m.setHandler(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(http.StatusTooManyRequests)
 				fmt.Fprint(w, `{"code":"rate-limit.exceeded"}`)
 			})
 		}, EventSendRefused},
-		{"challenge store full", func(m *messagingFixture) {
+		{"challenge store full", func(m *notificationsFixture) {
 			v := m.verifier()
 			for i := 0; i < v.maxPending; i++ {
 				v.pending[challengeKey{identifier: fmt.Sprintf("filler-%d", i)}] = entry{hold: m.clock().Add(time.Minute)}
 			}
 		}, EventStoreFull},
-		{"send queue full", func(m *messagingFixture) { m.verifier().slots = make(chan struct{}) }, EventSendDropped},
+		{"send queue full", func(m *notificationsFixture) { m.verifier().slots = make(chan struct{}) }, EventSendDropped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newMessagingFixture(t, nil)
+			m := newNotificationsFixture(t, nil)
 			tc.setup(m)
 			known := m.p.SendOTP(context.Background(), otpRequest("email"))
 			m.setLookup(unknown)
@@ -541,8 +554,8 @@ func TestMessagingOutwardResultIsIdenticalForKnownAndUnknown(t *testing.T) {
 	}
 }
 
-func TestMessagingSendQueueIsBounded(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxSendsPerHour = 60 })
+func TestNotificationsSendQueueIsBounded(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxSendsPerHour = 60 })
 	m.verifier().slots = make(chan struct{}, 2)
 	release := make(chan struct{})
 	m.setHandler(func(w http.ResponseWriter, _ *http.Request) {
@@ -569,8 +582,8 @@ func TestMessagingSendQueueIsBounded(t *testing.T) {
 }
 
 // The operator signal carries only a fixed event kind.
-func TestMessagingSignalsCarryNoValues(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsSignalsCarryNoValues(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	m.setHandler(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnprocessableEntity) })
 	_ = m.p.SendOTP(context.Background(), otpRequest("email"))
 	code := m.lastCode(t)
@@ -583,7 +596,7 @@ func TestMessagingSignalsCarryNoValues(t *testing.T) {
 	}
 }
 
-func TestMessagingChannelSelection(t *testing.T) {
+func TestNotificationsChannelSelection(t *testing.T) {
 	phoneOnly := map[string]any{"uin": "subject-canary", "status": "active", "phone-number": "+94112223344"}
 	emailOnly := map[string]any{"uin": "subject-canary", "status": "active", "email-address": "ada@example.test"}
 	for _, tc := range []struct {
@@ -600,7 +613,7 @@ func TestMessagingChannelSelection(t *testing.T) {
 		{"invalid email falls through to phone", map[string]any{"uin": "subject-canary", "status": "active", "email-address": "ada@localhost", "phone-number": "+94112223344"}, []string{"email", "phone"}, "map[phone:+94112223344]", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newMessagingFixture(t, nil)
+			m := newNotificationsFixture(t, nil)
 			if tc.person != nil {
 				m.person = tc.person
 			}
@@ -618,7 +631,7 @@ func TestMessagingChannelSelection(t *testing.T) {
 		})
 	}
 	t.Run("one lookup for every channel", func(t *testing.T) {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		r := otpRequest("email")
 		r.Channels = []string{"email", "phone"}
 		before := m.lookupCalls.Load()
@@ -631,7 +644,7 @@ func TestMessagingChannelSelection(t *testing.T) {
 	})
 }
 
-func TestMessagingContactValidationMatchesMessaging(t *testing.T) {
+func TestNotificationsContactValidation(t *testing.T) {
 	for address, want := range map[string]bool{
 		"ada@example.org": true, "a.b+c@mail.example.org": true,
 		"ada@localhost": false, "a,b@example.org": false, "a;b@example.org": false,
@@ -639,8 +652,8 @@ func TestMessagingContactValidationMatchesMessaging(t *testing.T) {
 		"ada@@example.org": false, "ada@exa mple.org": false, "<ada@example.org>": false,
 		"ada@example.org\n": false, "ada": false, "": false,
 	} {
-		if got := validMessagingEmail(address); got != want {
-			t.Errorf("validMessagingEmail(%q) = %v, want %v", address, got, want)
+		if got := validNotificationsEmail(address); got != want {
+			t.Errorf("validNotificationsEmail(%q) = %v, want %v", address, got, want)
 		}
 	}
 	for number, want := range map[string]bool{"+94112223344": true, "+12": true, "+0123": false, "+1": false, "+1234567890123456": false, "94112223344": false} {
@@ -650,8 +663,8 @@ func TestMessagingContactValidationMatchesMessaging(t *testing.T) {
 	}
 }
 
-func TestMessagingLimiterBounds(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxTrackedPeople = 20 })
+func TestNotificationsLimiterBounds(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxTrackedPeople = 20 })
 	m.setLookup(func(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"code":"lookup.unresolved"}`)
@@ -679,8 +692,8 @@ func TestMessagingLimiterBounds(t *testing.T) {
 	}
 }
 
-func TestMessagingFailureLockout(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) { c.Messaging.MaxSendsPerHour = 60 })
+func TestNotificationsFailureLockout(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) { c.Notifications.MaxSendsPerHour = 60 })
 	send := func() {
 		if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
 			t.Fatal(err)
@@ -722,8 +735,8 @@ func TestMessagingFailureLockout(t *testing.T) {
 	}
 }
 
-func TestMessagingRefusedResendKeepsDeliveredCode(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsRefusedResendKeepsDeliveredCode(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
 		t.Fatal(err)
 	}
@@ -740,8 +753,8 @@ func TestMessagingRefusedResendKeepsDeliveredCode(t *testing.T) {
 }
 
 // A failure of an earlier send must not delete a challenge a later resend stored.
-func TestMessagingStaleFailureKeepsNewerChallenge(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) { c.Messaging.ResendCooldownSeconds = 3 })
+func TestNotificationsStaleFailureKeepsNewerChallenge(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) { c.Notifications.ResendCooldownSeconds = 3 })
 	v := m.verifier()
 	key := challengeKey{"subject-canary", "uin", binding()}
 	_, first, _ := v.generate()
@@ -754,7 +767,7 @@ func TestMessagingStaleFailureKeepsNewerChallenge(t *testing.T) {
 	}
 }
 
-func TestMessagingTemplateVersionRule(t *testing.T) {
+func TestNotificationsTemplateVersionRule(t *testing.T) {
 	for version, want := range map[string]bool{"1": true, "v1": true, "2026-01": true, "1.2": true, "V1": false, "": false, "1..2": false, "1.": false, "-1": false, "a_b": false, strings.Repeat("a", 33): false} {
 		if got := validTemplateVersion(version); got != want {
 			t.Errorf("validTemplateVersion(%q) = %v, want %v", version, got, want)
@@ -762,12 +775,12 @@ func TestMessagingTemplateVersionRule(t *testing.T) {
 	}
 }
 
-func TestMessagingConfigIsNotMutated(t *testing.T) {
-	m := newMessagingFixture(t, nil)
+func TestNotificationsConfigIsNotMutated(t *testing.T) {
+	m := newNotificationsFixture(t, nil)
 	c := m.config
-	mc := *c.Messaging
+	mc := *c.Notifications
 	mc.CodeTTLSeconds, mc.ResendCooldownSeconds, mc.MaxSendsPerHour, mc.MaxTrackedPeople, mc.MaxPendingCodes = 0, 0, 0, 0, 0
-	c.Messaging = &mc
+	c.Notifications = &mc
 	if _, err := New(c); err != nil {
 		t.Fatal(err)
 	}
@@ -776,8 +789,8 @@ func TestMessagingConfigIsNotMutated(t *testing.T) {
 	}
 }
 
-func TestMessagingMinutesAreNotRoundedUp(t *testing.T) {
-	m := newMessagingFixture(t, func(c *Config) { c.Messaging.CodeTTLSeconds = 90 })
+func TestNotificationsMinutesAreNotRoundedUp(t *testing.T) {
+	m := newNotificationsFixture(t, func(c *Config) { c.Notifications.CodeTTLSeconds = 90 })
 	if err := m.p.SendOTP(context.Background(), otpRequest("email")); err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +801,7 @@ func TestMessagingMinutesAreNotRoundedUp(t *testing.T) {
 	}
 }
 
-func TestMessagingConfigurationValidation(t *testing.T) {
+func TestNotificationsConfigurationValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(*Config)
@@ -798,57 +811,57 @@ func TestMessagingConfigurationValidation(t *testing.T) {
 		{"demo mailpit conflict", func(c *Config) {
 			c.Demo.Mailpit = MailpitConfig{Enabled: true, SMTPAddress: "mailpit:1025", Sender: "a@example.test", Recipient: "b@example.test"}
 		}, "demo.challenge_mode"},
-		{"missing base url", func(c *Config) { c.Messaging.BaseURL = "" }, "messaging.base_url"},
+		{"missing base url", func(c *Config) { c.Notifications.BaseURL = "" }, "notifications.base_url"},
 		{"insecure base url", func(c *Config) {
 			c.HTTP.AllowInsecureHTTP = false
-			c.Messaging.BaseURL = "http://messaging.example.test"
-		}, "messaging.base_url"},
-		{"missing resource", func(c *Config) { c.Messaging.TokenResource = "" }, "messaging.token_resource"},
-		{"missing scopes", func(c *Config) { c.Messaging.TokenScopes = nil }, "messaging.token_scopes"},
-		{"no channels", func(c *Config) { c.Messaging.Channels = nil; c.Messaging.ContactFields = nil }, "messaging.channels"},
-		{"unknown channel", func(c *Config) { c.Messaging.Channels["fax"] = MessagingChannelConfig{} }, "messaging.channels"},
+			c.Notifications.BaseURL = "http://notifications.example.test"
+		}, "notifications.base_url"},
+		{"missing resource", func(c *Config) { c.Notifications.TokenResource = "" }, "notifications.token_resource"},
+		{"missing scopes", func(c *Config) { c.Notifications.TokenScopes = nil }, "notifications.token_scopes"},
+		{"no channels", func(c *Config) { c.Notifications.Channels = nil; c.Notifications.ContactFields = nil }, "notifications.channels"},
+		{"unknown channel", func(c *Config) { c.Notifications.Channels["fax"] = NotificationsChannelConfig{} }, "notifications.channels"},
 		{"missing sender profile", func(c *Config) {
-			ch := c.Messaging.Channels["email"]
+			ch := c.Notifications.Channels["email"]
 			ch.SenderProfile = ""
-			c.Messaging.Channels["email"] = ch
-		}, "messaging.channels.email"},
+			c.Notifications.Channels["email"] = ch
+		}, "notifications.channels.email"},
 		{"missing template", func(c *Config) {
-			ch := c.Messaging.Channels["email"]
+			ch := c.Notifications.Channels["email"]
 			ch.TemplateID = ""
-			c.Messaging.Channels["email"] = ch
-		}, "messaging.channels.email"},
+			c.Notifications.Channels["email"] = ch
+		}, "notifications.channels.email"},
 		{"missing template version", func(c *Config) {
-			ch := c.Messaging.Channels["phone"]
+			ch := c.Notifications.Channels["phone"]
 			ch.TemplateVersion = ""
-			c.Messaging.Channels["phone"] = ch
-		}, "messaging.channels.phone"},
+			c.Notifications.Channels["phone"] = ch
+		}, "notifications.channels.phone"},
 		{"missing locale", func(c *Config) {
-			ch := c.Messaging.Channels["phone"]
+			ch := c.Notifications.Channels["phone"]
 			ch.Locale = ""
-			c.Messaging.Channels["phone"] = ch
-		}, "messaging.channels.phone"},
-		{"channel without contact field", func(c *Config) { delete(c.Messaging.ContactFields, "phone") }, "messaging.contact_fields"},
-		{"contact field without channel", func(c *Config) { delete(c.Messaging.Channels, "phone") }, "messaging.contact_fields"},
-		{"contact field not provisioned", func(c *Config) { c.Messaging.ContactFields["email"] = "unlisted" }, "messaging.contact_fields"},
-		{"ttl too short", func(c *Config) { c.Messaging.CodeTTLSeconds = 10 }, "messaging.code_ttl_seconds"},
-		{"ttl too long", func(c *Config) { c.Messaging.CodeTTLSeconds = 3600 }, "messaging.code_ttl_seconds"},
-		{"cooldown too long", func(c *Config) { c.Messaging.ResendCooldownSeconds = 99999 }, "messaging.resend_cooldown_seconds"},
-		{"budget too large", func(c *Config) { c.Messaging.MaxSendsPerHour = 1000 }, "messaging.max_sends_per_hour"},
-		{"tracked people too many", func(c *Config) { c.Messaging.MaxTrackedPeople = 1_000_001 }, "messaging.max_tracked_people"},
-		{"pending codes too many", func(c *Config) { c.Messaging.MaxPendingCodes = 100_000_000 }, "messaging.max_pending_codes"},
+			c.Notifications.Channels["phone"] = ch
+		}, "notifications.channels.phone"},
+		{"channel without contact field", func(c *Config) { delete(c.Notifications.ContactFields, "phone") }, "notifications.contact_fields"},
+		{"contact field without channel", func(c *Config) { delete(c.Notifications.Channels, "phone") }, "notifications.contact_fields"},
+		{"contact field not provisioned", func(c *Config) { c.Notifications.ContactFields["email"] = "unlisted" }, "notifications.contact_fields"},
+		{"ttl too short", func(c *Config) { c.Notifications.CodeTTLSeconds = 10 }, "notifications.code_ttl_seconds"},
+		{"ttl too long", func(c *Config) { c.Notifications.CodeTTLSeconds = 3600 }, "notifications.code_ttl_seconds"},
+		{"cooldown too long", func(c *Config) { c.Notifications.ResendCooldownSeconds = 99999 }, "notifications.resend_cooldown_seconds"},
+		{"budget too large", func(c *Config) { c.Notifications.MaxSendsPerHour = 1000 }, "notifications.max_sends_per_hour"},
+		{"tracked people too many", func(c *Config) { c.Notifications.MaxTrackedPeople = 1_000_001 }, "notifications.max_tracked_people"},
+		{"pending codes too many", func(c *Config) { c.Notifications.MaxPendingCodes = 100_000_000 }, "notifications.max_pending_codes"},
 		{"template version uppercase", func(c *Config) {
-			ch := c.Messaging.Channels["email"]
+			ch := c.Notifications.Channels["email"]
 			ch.TemplateVersion = "V1"
-			c.Messaging.Channels["email"] = ch
-		}, "messaging.channels.email"},
+			c.Notifications.Channels["email"] = ch
+		}, "notifications.channels.email"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			c := f.config
 			c.BREG.ProvisionedFields = append(append([]string(nil), c.BREG.ProvisionedFields...), "email-address", "phone-number")
-			c.Messaging = &MessagingConfig{BaseURL: "https://messaging.example.test", TokenResource: "urn:messaging:test", TokenScopes: []string{"messaging:send"},
+			c.Notifications = &NotificationsConfig{BaseURL: "https://notifications.example.test", TokenResource: "urn:notifications:test", TokenScopes: []string{"notifications:send"},
 				ContactFields: map[string]string{"email": "email-address", "phone": "phone-number"},
-				Channels: map[string]MessagingChannelConfig{
+				Channels: map[string]NotificationsChannelConfig{
 					"email": {SenderProfile: "otp-email", TemplateID: "t-email", TemplateVersion: "1", Locale: "en"},
 					"phone": {SenderProfile: "otp-sms", TemplateID: "t-sms", TemplateVersion: "1", Locale: "en"}}}
 			c.HTTP.AllowInsecureHTTP = true
@@ -860,12 +873,12 @@ func TestMessagingConfigurationValidation(t *testing.T) {
 		})
 	}
 	t.Run("injected verifier conflicts", func(t *testing.T) {
-		m := newMessagingFixture(t, nil)
+		m := newNotificationsFixture(t, nil)
 		if _, err := New(m.config, WithChallengeVerifier(&verifierStub{})); err == nil {
-			t.Fatal("messaging and injected verifier accepted together")
+			t.Fatal("notifications and injected verifier accepted together")
 		}
 	})
-	t.Run("injected verifier still works without messaging", func(t *testing.T) {
+	t.Run("injected verifier still works without notifications", func(t *testing.T) {
 		f := newFixture(t)
 		if f.p.verifier == nil {
 			t.Fatal("no verifier")
@@ -873,7 +886,7 @@ func TestMessagingConfigurationValidation(t *testing.T) {
 	})
 }
 
-func TestMessagingConfigurationFile(t *testing.T) {
+func TestNotificationsConfigurationFile(t *testing.T) {
 	f := newFixture(t)
 	dir := t.TempDir()
 	doc := fmt.Sprintf(`
@@ -894,10 +907,10 @@ token_client:
   scopes: [registry.read]
 http:
   allow_insecure_http: true
-messaging:
+notifications:
   base_url: http://127.0.0.1:1
-  token_resource: urn:messaging:test
-  token_scopes: [messaging:send]
+  token_resource: urn:notifications:test
+  token_scopes: [notifications:send]
   contact_fields: {email: email-address}
   channels:
     email: {sender_profile: otp-email, template_id: code-email, template_version: 1, locale: en}
@@ -906,12 +919,13 @@ messaging:
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := LoadConfig(path)
+	t.Setenv("REGISTRY_ESIGNET_CONFIG_FILE", path)
+	c, err := LoadConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Messaging.CodeTTLSeconds != 300 || c.Messaging.ResendCooldownSeconds != 60 || c.Messaging.MaxSendsPerHour != 5 || c.Messaging.MaxTrackedPeople != 100000 || c.Messaging.MaxPendingCodes != 100000 || c.Messaging.Channels["email"].TemplateVersion != "1" {
-		t.Fatalf("wrong defaults: %+v", c.Messaging)
+	if c.Notifications.CodeTTLSeconds != 300 || c.Notifications.ResendCooldownSeconds != 60 || c.Notifications.MaxSendsPerHour != 5 || c.Notifications.MaxTrackedPeople != 100000 || c.Notifications.MaxPendingCodes != 100000 || c.Notifications.Channels["email"].TemplateVersion != "1" {
+		t.Fatalf("wrong defaults: %+v", c.Notifications)
 	}
 	p, err := New(c)
 	if err != nil {
@@ -919,5 +933,18 @@ messaging:
 	}
 	if got := p.SupportedOTPChannels(); len(got) != 1 || got[0] != "email" {
 		t.Fatalf("wrong channels %v", got)
+	}
+}
+
+func TestRetiredOTPConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	t.Setenv("REGISTRY_ESIGNET_CONFIG_FILE", path)
+	for _, doc := range []string{"messaging: {base_url: private-value}", "notifications: {}\nmessaging: {}"} {
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfigFromEnv(); err == nil || err.Error() != "configuration invalid: messaging is retired; use notifications" {
+			t.Fatalf("expected a value-free migration diagnostic, got %v", err)
+		}
 	}
 }

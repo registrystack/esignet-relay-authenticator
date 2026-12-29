@@ -32,19 +32,19 @@ type Provider struct {
 }
 
 func New(c Config, options ...Option) (*Provider, error) {
-	// Detach the Messaging block first: defaults() writes through it.
-	if c.Messaging != nil {
-		m := *c.Messaging
+	// Detach the Notifications block first: defaults() writes through it.
+	if c.Notifications != nil {
+		m := *c.Notifications
 		m.TokenScopes = append([]string(nil), m.TokenScopes...)
-		m.ContactFields = make(map[string]string, len(c.Messaging.ContactFields))
-		for k, v := range c.Messaging.ContactFields {
+		m.ContactFields = make(map[string]string, len(c.Notifications.ContactFields))
+		for k, v := range c.Notifications.ContactFields {
 			m.ContactFields[k] = v
 		}
-		m.Channels = make(map[string]MessagingChannelConfig, len(c.Messaging.Channels))
-		for k, v := range c.Messaging.Channels {
+		m.Channels = make(map[string]NotificationsChannelConfig, len(c.Notifications.Channels))
+		for k, v := range c.Notifications.Channels {
 			m.Channels[k] = v
 		}
-		c.Messaging = &m
+		c.Notifications = &m
 	}
 	c.defaults()
 	if err := c.validate(); err != nil {
@@ -66,10 +66,10 @@ func New(c Config, options ...Option) (*Provider, error) {
 			o(p)
 		}
 	}
-	if p.verifier != nil && c.Messaging != nil {
-		return nil, errors.New("messaging configuration conflicts with an injected challenge verifier")
+	if p.verifier != nil && c.Notifications != nil {
+		return nil, errors.New("notifications configuration conflicts with an injected challenge verifier")
 	}
-	if p.verifier == nil && c.Messaging == nil {
+	if p.verifier == nil && c.Notifications == nil {
 		if c.Demo.Mailpit.Enabled {
 			p.verifier = newMailpitVerifier(c.Demo.Mailpit, time.Duration(c.HTTP.TimeoutSeconds)*time.Second)
 		} else if !c.Demo.StaticOTPEnabled {
@@ -109,8 +109,8 @@ func New(c Config, options ...Option) (*Provider, error) {
 	}
 	timeout := time.Duration(c.HTTP.TimeoutSeconds) * time.Second
 	p.http = &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}).DialContext, TLSClientConfig: tlsConfig, TLSHandshakeTimeout: timeout, ResponseHeaderTimeout: timeout, MaxIdleConns: 10, MaxIdleConnsPerHost: 5, IdleConnTimeout: 90 * time.Second}}
-	if c.Messaging != nil {
-		p.verifier = newMessagingVerifier(p, *c.Messaging)
+	if c.Notifications != nil {
+		p.verifier = newNotificationsVerifier(p, *c.Notifications)
 	}
 	return p, nil
 }
@@ -182,7 +182,7 @@ func (p *Provider) SendOTP(ctx context.Context, r OTPRequest) error {
 	return nil
 }
 func (p *Provider) SupportedOTPChannels() []string {
-	if v, ok := p.verifier.(*messagingVerifier); ok {
+	if v, ok := p.verifier.(*notificationsVerifier); ok {
 		return v.channels()
 	}
 	if p.config.Demo.Mailpit.Enabled {

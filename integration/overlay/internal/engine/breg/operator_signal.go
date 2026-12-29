@@ -9,10 +9,10 @@ import (
 
 // operatorLines gives each operator event one fixed log line. An event carries
 // only its kind, so a line never holds an identifier, contact, code or
-// Messaging response.
+// Notifications response.
 var operatorLines = map[core.OperatorEvent]string{
-	core.EventSendRefused: "Registry Messaging refused a sign-in code, so none was sent",
-	core.EventSendFailed:  "A sign-in code could not be handed to Registry Messaging and may not have been sent",
+	core.EventSendRefused: "Registry Notifications refused a sign-in code, so none was sent",
+	core.EventSendFailed:  "A sign-in code could not be handed to Registry Notifications and may not have been sent",
 	core.EventSendDropped: "Too many sign-in code sends were in flight, so one was not sent",
 	core.EventLimiterFull: "The sign-in limiter is full, so sign-in codes are being refused",
 	core.EventStoreFull:   "The pending sign-in code store is full, so sign-in codes are being refused",
